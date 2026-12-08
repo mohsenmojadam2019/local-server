@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { TOOLS } = require('../shared/tools');
 
 test('all tools have OpenAI review annotations and security schemes', () => {
-  assert.equal(TOOLS.length, 15);
+  assert.equal(TOOLS.length, 30);
   for (const t of TOOLS) {
     assert.equal(typeof t.title, 'string', t.name);
     assert.ok(t.title.trim().length > 0, t.name);

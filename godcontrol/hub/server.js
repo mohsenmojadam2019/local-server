@@ -11,6 +11,7 @@ const { AuthError, authenticate, requireScopes, resourceMetadata, challenge } = 
 const { verifyDeviceToken } = require('./device-auth');
 const { DeviceRegistry } = require('./device-registry');
 const { classifyDeviceToolError } = require('./tool-errors');
+const VERSION = require('../package.json').version;
 
 const PORT = Number(process.env.PORT || 8790);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -54,7 +55,7 @@ app.get('/support', (_req, res) => res.type('html').send(page('GodControl Suppor
 app.get('/assets/godcontrol-logo.svg', (_req, res) => {
   res.type('image/svg+xml').send('<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#172033"/><path d="M256 92c-74 0-134 60-134 134v60c0 74 60 134 134 134s134-60 134-134v-60c0-74-60-134-134-134Zm0 52c45 0 82 37 82 82v60c0 45-37 82-82 82s-82-37-82-82v-60c0-45 37-82 82-82Z" fill="#fff"/><path d="M256 190a36 36 0 1 1 0 72 36 36 0 0 1 0-72Zm-20 82h40v82h-40z" fill="#fff"/></svg>');
 });
-app.get('/health', (_req, res) => res.json({ ok: true, service: 'godcontrol-hub', version: '0.1.0' }));
+app.get('/health', (_req, res) => res.json({ ok: true, service: 'godcontrol-hub', version: VERSION }));
 app.get('/robots.txt', (_req, res) => res.type('text/plain').send('User-agent: *\nDisallow: /\n'));
 
 app.get('/.well-known/openai-apps-challenge', (_req, res) => {
@@ -102,8 +103,8 @@ app.post('/mcp', async (req, res) => {
       return res.json(rpcResult(id, {
         protocolVersion: '2025-03-26',
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'GodControl', version: '0.1.0' },
-        instructions: 'Use read-only tools to inspect the selected enrolled device before making changes. File writes, removals, and process starts are policy-bounded and may require host confirmation. Never request paths or executables outside the device policy.',
+        serverInfo: { name: 'GodControl', version: VERSION },
+        instructions: 'Use read-only tools to inspect the selected enrolled device before making changes. Call devices_list first, then get_device_policy to learn the approved roots, programs and whether shell execution is enabled. Prefer read_file (line offset/length), search (regex, context) and edit_block for focused edits; write large files in chunks with write_file mode=append. Use shell_execute for one-shot commands and start_process/read_process_output/interact_with_process for long-running or interactive ones; stop them with force_terminate. File writes, removals, and process starts are policy-bounded and may require host confirmation. Never request paths or executables outside the device policy.',
       }));
     }
     if (msg.method === 'notifications/initialized') return res.status(204).end();

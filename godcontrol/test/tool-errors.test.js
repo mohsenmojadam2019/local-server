@@ -27,3 +27,11 @@ test('explicit device limits get stable actionable codes', () => {
   assert.equal(classifyDeviceToolError(new Error('Device call timed out')).code, -32015);
   assert.equal(classifyDeviceToolError(new Error('Program is not allowed by device policy')).code, -32013);
 });
+
+test('filesystem errors are reported by code without leaking paths', () => {
+  const r = classifyDeviceToolError(new Error("ENOENT: no such file or directory, open 'C:\\Users\\secret\\x.txt'"));
+  assert.equal(r.code, -32017);
+  assert.doesNotMatch(r.message, /secret|Users/);
+  assert.equal(classifyDeviceToolError(new Error('Tool is not available on this agent')).code, -32016);
+  assert.equal(classifyDeviceToolError(new Error('Shell execution is disabled by device policy')).code, -32013);
+});

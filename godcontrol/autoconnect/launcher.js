@@ -38,6 +38,9 @@ function childEnvironment() {
   env.GODCONTROL_READ_ROOTS = settings.readRoots.join(',');
   env.GODCONTROL_WRITE_ROOTS = settings.writeRoots.join(',');
   env.GODCONTROL_ALLOWED_PROGRAMS = settings.allowedPrograms.join(',');
+  if (settings.allowShell !== undefined) env.GODCONTROL_ALLOW_SHELL = settings.allowShell ? 'true' : 'false';
+  if (settings.allowKillAny !== undefined) env.GODCONTROL_ALLOW_KILL_ANY = settings.allowKillAny ? 'true' : 'false';
+  if (settings.processTimeoutMs) env.GODCONTROL_PROCESS_TIMEOUT_MS = String(settings.processTimeoutMs);
   if (!env.GODCONTROL_LOCAL_TOKEN && !env.GODCONTROL_TOKEN) {
     env.GODCONTROL_LOCAL_TOKEN = readDpapiSecret();
   }
@@ -90,6 +93,10 @@ function status() {
     consent: consentResult.reason,
     enrollment: hasAuth ? 'configured' : 'missing',
     localMcpSecret: hasToken ? 'configured' : 'missing',
+    readRoots: settings.readRoots,
+    writeRoots: settings.writeRoots,
+    allowedPrograms: settings.allowedPrograms,
+    allowShell: settings.allowShell === true || (settings.allowShell === undefined && /^(1|true|yes|on)$/i.test(process.env.GODCONTROL_ALLOW_SHELL || '')),
     ready: consentResult.ok && hasAuth && hasToken,
     consentPath: paths.consent,
   };

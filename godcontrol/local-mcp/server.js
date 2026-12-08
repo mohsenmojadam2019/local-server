@@ -12,8 +12,13 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const express = require('express');
 const { Policy } = require('../agent/policy');
+const { SafeProcessManager } = require('../agent/process-manager');
+const { createOperations } = require('../agent/operations');
+const VERSION = require('../package.json').version;
 const execFileAsync = promisify(execFile);
 const policy = new Policy();
+const processes = new SafeProcessManager({ maxOutputBytes: policy.maxOutputBytes, timeoutMs: policy.processTimeoutMs, maxSessions: policy.maxSessions });
+const { fsHandlers, processHandlers } = createOperations({ policy, processes });
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.GODCONTROL_LOCAL_PORT || 8787);
 const TOKEN = process.env.GODCONTROL_LOCAL_TOKEN || process.env.GODCONTROL_TOKEN || '';
@@ -37,46 +42,15 @@ app.use((req,res,next) => {
 const operations = [
   'ping', 'system_info', 'fs_list', 'fs_info', 'fs_read', 'search_files',
   'search_content', 'git_status', 'git_diff', 'fs_write', 'edit_block', 'remove_path',
+  ...Object.keys(fsHandlers).filter((n) => !['search_files', 'search_content', 'edit_block'].includes(n)),
+  ...Object.keys(processHandlers),
 ];
 function response(id,result,isError=false){
   return {jsonrpc:'2.0',id,result:{content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result,isError}};
 }
-async function search(root,pattern,mode,maxResults) {
-  const start = await policy.assertPath(root);
-  const needle = String(pattern || '').toLowerCase();
-  if (!needle) throw new Error('Search pattern must not be empty');
-  const limit = Math.min(Math.max(1,Number(maxResults)||100),100);
-  const matches=[];
-  const pending=[{dir:start,depth:0}];
-  let visited=0;
-  while(pending.length && matches.length<limit && visited<2000){
-    const current=pending.shift();
-    for(const ent of await fs.readdir(current.dir,{withFileTypes:true})){
-      if (++visited>2000 || matches.length>=limit) break;
-      if (ent.isSymbolicLink()) continue;
-      const full=path.join(current.dir,ent.name);
-      if(ent.isDirectory()) {
-        if(current.depth<8 && ent.name!=='node_modules' && ent.name!=='.git') pending.push({dir:full,depth:current.depth+1});
-        continue;
-      }
-      if(!ent.isFile()) continue;
-      if(mode==='files'){
-        if(ent.name.toLowerCase().includes(needle)) matches.push({path:full});
-      }else {
-        const stat=await fs.stat(full);
-        if(stat.size>262144) continue;
-        const txt=await fs.readFile(full,'utf8').catch(()=>null);
-        if(!txt) continue;
-        const i=txt.toLowerCase().indexOf(needle);
-        if(i!==-1) matches.push({path:full,excerpt:txt.slice(Math.max(0,i-80),Math.min(txt.length,i+160))});
-      }
-    }
-  }
-  return {matches,limited:matches.length>=limit||visited>=2000};
-}
 async function handleTool(name,a) {
   if(name==='ping') return {online:true,hostname:os.hostname()};
-  if(name==='system_info') return {hostname:os.hostname(),platform:process.platform,release:os.release(),arch:process.arch,node:process.version};
+  if(name==='system_info') return {hostname:os.hostname(),platform:process.platform,release:os.release(),arch:process.arch,node:process.version,agentVersion:VERSION,cpus:os.cpus().length,totalMemory:os.totalmem(),freeMemory:os.freemem(),uptime:os.uptime(),policy:policy.describe()};
   if(name==='fs_list') {
     const p=await policy.assertPath(a.path);
     const entries=await fs.readdir(p,{withFileTypes:true});
@@ -93,7 +67,8 @@ async function handleTool(name,a) {
     try { const bytes=Buffer.alloc(max); const {bytesRead}=await handle.read(bytes,0,max,0); return {path:p,content:bytes.subarray(0,bytesRead).toString('utf8')}; }
     finally { await handle.close(); }
   }
-  if(name==='search_files'||name==='search_content') return search(a.root,a.pattern,name==='search_files'?'files':'content',a.maxResults);
+  if(Object.prototype.hasOwnProperty.call(fsHandlers,name)) return fsHandlers[name](a);
+  if(Object.prototype.hasOwnProperty.call(processHandlers,name)) return processHandlers[name](a);
   if(name==='git_status'||name==='git_diff'){
     const cwd=await policy.assertPath(a.repoPath);
     const args=name==='git_status'?['status','--short']:['diff',...(a.staged?['--cached']:[])];
@@ -103,17 +78,8 @@ async function handleTool(name,a) {
   if(name==='fs_write'){
     const p=await policy.assertPath(a.path,true);
     if(typeof a.content!=='string'||Buffer.byteLength(a.content)>1000000) throw new Error('Invalid file content');
-    await fs.writeFile(p,a.content,{encoding:'utf8',flag:'w'});
-    return {path:p,written:true};
-  }
-  if(name==='edit_block'){
-    const p=await policy.assertPath(a.path,true);
-    if(!a.old_text||typeof a.new_text!=='string') throw new Error('Invalid edit');
-    const old=await fs.readFile(p,'utf8');
-    if(old.indexOf(a.old_text)<0) throw new Error('old_text not found');
-    if(old.indexOf(a.old_text)!==old.lastIndexOf(a.old_text)) throw new Error('old_text must be unique');
-    await fs.writeFile(p,old.replace(a.old_text,a.new_text),'utf8');
-    return {path:p,edited:true};
+    await fs.writeFile(p,a.content,{encoding:'utf8',flag:a.mode==='append'?'a':'w'});
+    return {path:p,written:true,mode:a.mode==='append'?'append':'rewrite'};
   }
   if(name==='remove_path'){
     const p=await policy.assertPath(a.path,true);
@@ -126,7 +92,7 @@ async function handleTool(name,a) {
 app.post('/mcp',async(req,res)=>{
   const {id=null,method,params={}}=req.body||{};
   try{
-    if(method==='initialize') return res.json({jsonrpc:'2.0',id,result:{protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'GodControl Windows MCP',version:'0.1.0'}}});
+    if(method==='initialize') return res.json({jsonrpc:'2.0',id,result:{protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'GodControl Windows MCP',version:VERSION}}});
     if(method==='notifications/initialized') return res.status(204).end();
     if(method==='tools/list') return res.json({jsonrpc:'2.0',id,result:{tools:operations.map(n=>({name:n,description:'Approved local operation '+n,inputSchema:{type:'object',additionalProperties:true}}))}});
     if(method==='tools/call') return res.json(response(id,await handleTool(params.name,params.arguments||{})));
