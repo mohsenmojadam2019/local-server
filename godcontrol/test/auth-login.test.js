@@ -9,7 +9,7 @@ const ISSUER = 'https://auth.example.test';
 const RESOURCE = 'https://mcp.example.test';
 const PASSWORD = 'correct-horse-battery-staple';
 
-async function setup(t) {
+async function setup(t, appOptions = {}) {
   const { generateKeyPair, exportJWK, decodeJwt } = await import('jose');
   const { buildProvider } = await import('../auth/provider.mjs');
   const { AccountStore } = await import('../auth/account-store.mjs');
@@ -23,7 +23,7 @@ async function setup(t) {
     issuer: ISSUER, resource: RESOURCE, redis, accounts,
     jwks: { keys: [jwk] }, cookieKeys: ['k'.repeat(32), 'j'.repeat(32)], pages: deviceFlowSources(),
   });
-  const app = createAuthApp({ provider, accounts, redis, formSecret: 'f'.repeat(40) });
+  const app = createAuthApp({ provider, accounts, redis, formSecret: 'f'.repeat(40), ...appOptions });
   const server = http.createServer(app);
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => server.close());
@@ -193,4 +193,66 @@ test('standalone sign-in page enforces CSRF, rate limits and account lockout', a
   last = await req('/login', { ip: '198.51.100.3', method: 'POST', form: { csrf: field(last.text, 'csrf'), email: 'owner@example.test', password: PASSWORD } });
   assert.equal(last.status, 429, 'account locked even for correct password');
   assert.match(last.text, /locked|قفل/);
+});
+
+test('open self-registration is closed by default; OAuth dynamic client registration still works', async (t) => {
+  const { registrationAllowed } = await import('../auth/app.mjs');
+  assert.equal(registrationAllowed({}), false);
+  assert.equal(registrationAllowed({ GODCONTROL_ALLOW_REGISTER: 'false' }), false);
+  assert.equal(registrationAllowed({ GODCONTROL_ALLOW_REGISTER: 'true' }), true);
+
+  const { redis, accounts, req } = await setup(t);
+  const before = [...redis.values.keys()].filter((k) => /account/i.test(k)).length;
+
+  const page = await req('/register');
+  assert.equal(page.status, 403);
+  assert.match(page.text, /sign-up is closed/i);
+  assert.doesNotMatch(page.text, /name="password"/);
+  const fa = await req('/register?lang=fa');
+  assert.equal(fa.status, 403);
+  assert.match(fa.text, /ثبت‌نام عمومی بسته است/);
+  const post = await req('/register', { method: 'POST', form: { email: 'intruder@example.test', password: PASSWORD, name: 'x', csrf: 'x', return_to: '/' } });
+  assert.equal(post.status, 403);
+  const api = await req('/register', { method: 'POST', json: { email: 'intruder@example.test', password: PASSWORD }, headers: { accept: 'application/json' } });
+  assert.equal(api.status, 403);
+  assert.equal(JSON.parse(api.text).error, 'registration_closed');
+  for (const p of ['/signup', '/sign-up', '/register/api']) assert.equal((await req(p, { method: 'POST', form: { email: 'a@b.test' } })).status, 403, p);
+  assert.ok(!(await accounts.findByEmail('intruder@example.test')));
+  assert.equal([...redis.values.keys()].filter((k) => /account/i.test(k)).length, before);
+
+  // Standalone login page does not link to sign-up.
+  const login = await req('/login');
+  assert.equal(login.status, 200);
+  assert.doesNotMatch(login.text, /\/register/);
+
+  // OAuth DCR (ChatGPT connector) is a different endpoint and stays open.
+  const reg = await req('/reg', { method: 'POST', json: {
+    client_name: 'ChatGPT (test)', token_endpoint_auth_method: 'none',
+    redirect_uris: ['https://chatgpt.com/connector_platform_oauth_redirect'],
+    grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'],
+  } });
+  assert.equal(reg.status, 201, reg.text);
+  const client = JSON.parse(reg.text);
+
+  // The OAuth interaction sign-in page no longer offers "Create an account".
+  const crypto = require('node:crypto');
+  const verifier = crypto.randomBytes(32).toString('base64url');
+  const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+  const auth = await req('/auth?' + new URLSearchParams({
+    client_id: client.client_id, response_type: 'code', redirect_uri: 'https://chatgpt.com/connector_platform_oauth_redirect',
+    scope: 'openid profile', code_challenge: challenge, code_challenge_method: 'S256', state: 's', resource: RESOURCE,
+  }));
+  assert.ok([302, 303].includes(auth.status), auth.status + ' ' + auth.text);
+  const interaction = await req(auth.location);
+  assert.equal(interaction.status, 200, interaction.text);
+  assert.match(interaction.text, /name="password"/);
+  assert.doesNotMatch(interaction.text, /\/register/);
+});
+
+test('GODCONTROL_ALLOW_REGISTER=true keeps the sign-up form available', async (t) => {
+  const { req } = await setup(t, { allowRegister: true });
+  const page = await req('/register');
+  assert.equal(page.status, 200);
+  assert.match(page.text, /name="password"/);
+  assert.equal((await req('/signup')).status, 403);
 });

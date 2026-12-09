@@ -79,7 +79,12 @@ export function deviceFlowSources() {
   };
 }
 
-export function createAuthApp({ provider, accounts, redis, formSecret, now = () => Date.now() }) {
+/** Open self-registration is off unless GODCONTROL_ALLOW_REGISTER is explicitly true. */
+export function registrationAllowed(env = process.env) {
+  return /^(1|true|yes|on)$/i.test(String(env.GODCONTROL_ALLOW_REGISTER || '').trim());
+}
+
+export function createAuthApp({ provider, accounts, redis, formSecret, now = () => Date.now(), allowRegister = registrationAllowed() }) {
   if (!formSecret || formSecret.length < 32) throw new Error('OIDC_FORM_SECRET must be at least 32 characters');
   const limiter = createLimiter(redis);
   const app = express();
@@ -147,7 +152,8 @@ export function createAuthApp({ provider, accounts, redis, formSecret, now = () 
 
       if (prompt.name === 'login') {
         const register = '/register?return_to=' + encodeURIComponent('/interaction/' + uid);
-        const extra = `<div class="links"><a href="${esc(register)}">${esc(s.createAccount)}</a><a href="/interaction/${esc(uid)}/abort">${esc(s.cancel)}</a></div>`;
+        const registerLink = allowRegister ? `<a href="${esc(register)}">${esc(s.createAccount)}</a>` : '';
+        const extra = `<div class="links">${registerLink}<a href="/interaction/${esc(uid)}/abort">${esc(s.cancel)}</a></div>`;
         return res.type('html').send(layout(s.signInTitle, loginForm({
           action: `/interaction/${uid}/login`, csrf, lang, clientName: client?.clientName || 'OpenAI client', extra,
         }), lang));
@@ -317,7 +323,19 @@ export function createAuthApp({ provider, accounts, redis, formSecret, now = () 
     }
   });
 
-  // ---- Registration (unchanged behaviour, bilingual) ----
+  // ---- Registration: closed by default (GODCONTROL_ALLOW_REGISTER=true reopens it) ----
+  // Note: this is end-user sign-up only. OAuth dynamic client registration
+  // (RFC 7591, used by ChatGPT) is oidc-provider's /reg endpoint and is unaffected.
+  app.all(['/register', '/register/*', '/signup', '/sign-up'], (req, res, next) => {
+    if (allowRegister && req.path === '/register') return next();
+    const lang = pickLang(req); const s = strings(lang);
+    if (/application\/json/i.test(String(req.headers.accept || '')) && !/text\/html/i.test(String(req.headers.accept || ''))) {
+      return res.status(403).json({ error: 'registration_closed', error_description: strings('en').registerClosed });
+    }
+    return res.status(403).type('html').send(layout(s.registerTitle, `<h1>${esc(s.registerTitle)}</h1><p class="error">${esc(s.registerClosed)}</p>`
+      + `<div class="links"><a href="/login">${esc(s.signIn)}</a></div>`, lang));
+  });
+
   app.get('/register', (req, res) => {
     const lang = pickLang(req); const s = strings(lang);
     const returnTo = safeReturnTo(req.query.return_to);
