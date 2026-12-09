@@ -1,0 +1,13 @@
+[Unit]
+Description=GodControl health watchdog (hub /health + auth OIDC discovery)
+Documentation=file:///opt/godcontrol-public/source/godcontrol/deployment/README-ops.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/godcontrol-watchdog
+SyslogIdentifier=godcontrol-watchdog
+# Needs root to restart units and write /var/log/godcontrol-watchdog.log.
+Nice=10
+TimeoutStartSec=120
