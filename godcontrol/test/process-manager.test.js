@@ -17,8 +17,13 @@ test('safe process manager runs an allowlisted executable without a shell and st
     policy,
   });
   assert.ok(started.session_id);
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  const read = manager.read({ session_id: started.session_id, tail: true, length: 100 });
+  // Poll instead of a fixed sleep: node start-up time varies on a loaded host.
+  let read;
+  for (let i = 0; i < 100; i++) {
+    read = manager.read({ session_id: started.session_id, tail: true, length: 100 });
+    if (read.status === 'exited') break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
   assert.match(read.output, /ok:undefined:undefined/);
   assert.equal(read.status, 'exited');
   delete process.env.GODCONTROL_LOCAL_TOKEN;
