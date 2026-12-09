@@ -101,7 +101,7 @@ main() {
 
   # --- sign in (OAuth device authorization; username/password on auth.redcoweb.ir) ---
   if [ "$REENROLL" = 1 ]; then ENROLL_ARGS+=(--force); fi
-  if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && [ "$OS" = Linux ]; then ENROLL_ARGS+=(--no-browser); fi
+  if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && [ "$OS" = Linux ] && [[ " ${ENROLL_ARGS[*]-} " != *" --no-browser "* ]]; then ENROLL_ARGS+=(--no-browser); fi
   say "Signing in to GodControl"
   node agent/enroll.js ${ENROLL_ARGS[@]+"${ENROLL_ARGS[@]}"} </dev/null || die "Sign-in failed. Re-run with --reenroll to sign in again."
 
