@@ -17,8 +17,22 @@ Prerequisites: Node.js 22+ and `npm ci` inside `local-server\godcontrol`. The in
 From `C:\Users\matin\local-server\godcontrol`, the once-only installer is:
 
 ```powershell
-powershell -NoProfile -File .\autoconnect\install-windows.ps1 -DeviceId matin-windows -ProjectRoot C:\xampp\htdocs\digizargar_front
+powershell -NoProfile -ExecutionPolicy Bypass -File .\autoconnect\install-windows.ps1 -DeviceId matin-windows -AllowShell
 ```
+
+Installer options (v0.4):
+
+| Option | Default | Effect |
+|---|---|---|
+| `-Roots` | `C:\xampp\htdocs` | Writable roots (comma-separated list in PowerShell: `-Roots 'C:\xampp\htdocs','D:\work'`). |
+| `-ExtraRoots` | none | Added to the writable roots. `-ProjectRoot` is still accepted for older commands. |
+| `-ReadOnlyRoots` | none | Readable but not writable roots. |
+| `-AllowShell` | off | Enables `shell_execute` and `start_process` with a `command` (PowerShell / cmd). Without it only allowlisted programs run, never through a shell. |
+| `-AllowKillAny` | off | Lets `kill_process` kill processes GodControl did not start. |
+| `-ExtraPrograms` | none | More allowlisted programs (bare names or exact absolute paths). |
+| `-ProcessTimeoutSeconds` | 600 | Default per-process timeout. |
+
+Default program allowlist: `git, node, npm, npx, php, composer, python, py, mysql, mysqldump`, plus `C:\xampp\php\php.exe`, `C:\xampp\mysql\bin\mysql.exe`, `mysqldump.exe`, `mysqladmin.exe` and `C:\xampp\apache\bin\httpd.exe` when present. Re-running the installer stops the running agent and local MCP so new code and policy apply immediately.
 
 The installer generates a cryptographically random local token **without any prompt**, protecting it using Windows **user-scoped DPAPI**. It writes a non-secret project-scoped policy and opt-in marker to `%LOCALAPPDATA%\GodControl`, then registers a **non-elevated per-user Windows Task Scheduler** logon task. It starts the task immediately if approved OAuth/SSH credentials exist; the supervised launcher also starts/restores the private Windows MCP server.
 
@@ -81,3 +95,45 @@ bash ./autoconnect/install-god.sh --disable
 **Do not run `npm run agent:enroll` every time.** With an enrolled, approved device, Task Scheduler automatically starts the launcher, private local MCP and agent on Windows user logon. The agent uses the saved OAuth refresh token (rotated automatically) to authenticate and reconnect if the network drops. Existing authorization is also silently reused if `npm run agent:enroll` is accidentally rerun. If the refresh credential is revoked or expires, a fresh **one-time** approval is required; security is never bypassed.
 
 The **first enrollment cannot occur on an offline workstation from ChatGPT**: the owner must either already have a valid saved authorization or approve a one-time initial pairing. This change removes repeated prompts, not the security requirement for initial authorization.
+
+
+## Desktop-Commander-parity tools (v0.4)
+
+`read_file` (line offset/length, negative offset = tail), `read_multiple_files`, `write_file` (rewrite/append), `create_directory`, `move_file`, `edit_block` (expected_replacements), `search` (regex, caseSensitive, contextLines, maxDepth, maxFiles, includeHidden, includeIgnored), `get_device_policy`, `start_process` / `read_process_output` / `interact_with_process` / `force_terminate` / `list_sessions`, `list_processes`, `kill_process`, and `shell_execute`.
+
+* File tools run in the Windows loopback MCP; when a local MCP lacks them (older release, or the separately managed Linux MCP) the agent runs the same policy-bounded implementation itself.
+* Process sessions always live in the agent, on both Windows and Linux. Children get a minimal environment without `GODCONTROL_*` secrets, output is capped (`GODCONTROL_MAX_OUTPUT_BYTES`), each call waits at most 20 s (the hub's device-call timeout is 30 s), and every process has a timeout.
+* Shell execution requires `GODCONTROL_ALLOW_SHELL=true` (`allowShell` in agent-settings.json, `-AllowShell` on Windows). Shell interpreters can never be allowlisted as programs.
+* Older agents answer the new tools with an "update GodControl on the device" error; existing enrollments keep working unchanged.
+
+## One-command connect (v0.5, any OS)
+
+Any machine can join as a device with one command. The scripts contain no
+secrets; the machine signs in through `auth.redcoweb.ir` with the OAuth 2.0
+device authorization grant (RFC 8628): a URL and a code are printed, the owner
+signs in with username/password in any browser (phone works), and the device
+receives its own refresh-token credential.
+
+| OS | Command |
+| --- | --- |
+| Linux / macOS | `curl -fsSL https://mcp.redcoweb.ir/connect.sh \| bash -s -- --device-id my-laptop` |
+| Windows (PowerShell) | `& ([scriptblock]::Create((irm https://mcp.redcoweb.ir/connect.ps1))) -DeviceId my-pc` |
+| Windows (defaults) | `irm https://mcp.redcoweb.ir/connect.ps1 \| iex` |
+
+The script checks Node.js 22+ and git, clones/updates `local-server` into
+`~/.godcontrol/local-server` (Windows: `%LOCALAPPDATA%\GodControl\local-server`),
+runs `npm ci --omit=dev`, enrolls (`agent/enroll.js`, device flow; `--loopback`
+keeps the old browser-redirect flow), checks the device id is free on the
+account (`agent/device-status.js --check-available`), writes settings + a random
+local MCP token (`autoconnect/setup.js`; Windows `install-windows.ps1`, DPAPI),
+installs autostart (systemd `--user` unit with crontab fallback / launchd
+LaunchAgent / per-user scheduled task) and waits until the hub reports the
+device online.
+
+Default roots: Linux/macOS `$HOME`; Windows `C:\xampp\htdocs` plus
+`%USERPROFILE%\projects` / `source\repos` when present, otherwise `%USERPROFILE%`.
+Shell execution is off unless `--allow-shell` / `-AllowShell` is given.
+
+Device ids are unique per account: each installation has a random `installId`;
+the hub refuses (close code 4009) a different installation that claims an id
+that is online, while the same installation reconnecting supersedes its old socket.

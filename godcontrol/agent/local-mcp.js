@@ -31,7 +31,7 @@ class LocalMcpClient {
     if (this.sessionId) return;
     const init = await this.post({
       jsonrpc: '2.0', id: this.counter++, method: 'initialize',
-      params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'godcontrol-agent', version: '0.1.0' } },
+      params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'godcontrol-agent', version: require('../package.json').version } },
     });
     if (init?.error) throw new Error(init.error.message || 'Local MCP initialize failed');
     await this.post({ jsonrpc: '2.0', method: 'notifications/initialized' });

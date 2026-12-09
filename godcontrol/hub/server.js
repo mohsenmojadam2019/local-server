@@ -11,6 +11,7 @@ const { AuthError, authenticate, requireScopes, resourceMetadata, challenge } = 
 const { verifyDeviceToken } = require('./device-auth');
 const { DeviceRegistry } = require('./device-registry');
 const { classifyDeviceToolError } = require('./tool-errors');
+const VERSION = require('../package.json').version;
 
 const PORT = Number(process.env.PORT || 8790);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -54,7 +55,7 @@ app.get('/support', (_req, res) => res.type('html').send(page('GodControl Suppor
 app.get('/assets/godcontrol-logo.svg', (_req, res) => {
   res.type('image/svg+xml').send('<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#172033"/><path d="M256 92c-74 0-134 60-134 134v60c0 74 60 134 134 134s134-60 134-134v-60c0-74-60-134-134-134Zm0 52c45 0 82 37 82 82v60c0 45-37 82-82 82s-82-37-82-82v-60c0-45 37-82 82-82Z" fill="#fff"/><path d="M256 190a36 36 0 1 1 0 72 36 36 0 0 1 0-72Zm-20 82h40v82h-40z" fill="#fff"/></svg>');
 });
-app.get('/health', (_req, res) => res.json({ ok: true, service: 'godcontrol-hub', version: '0.1.0' }));
+app.get('/health', (_req, res) => res.json({ ok: true, service: 'godcontrol-hub', version: VERSION }));
 app.get('/robots.txt', (_req, res) => res.type('text/plain').send('User-agent: *\nDisallow: /\n'));
 
 app.get('/.well-known/openai-apps-challenge', (_req, res) => {
@@ -102,8 +103,8 @@ app.post('/mcp', async (req, res) => {
       return res.json(rpcResult(id, {
         protocolVersion: '2025-03-26',
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'GodControl', version: '0.1.0' },
-        instructions: 'Use read-only tools to inspect the selected enrolled device before making changes. File writes, removals, and process starts are policy-bounded and may require host confirmation. Never request paths or executables outside the device policy.',
+        serverInfo: { name: 'GodControl', version: VERSION },
+        instructions: 'Use read-only tools to inspect the selected enrolled device before making changes. Call devices_list first, then get_device_policy to learn the approved roots, programs and whether shell execution is enabled. Prefer read_file (line offset/length), search (regex, context) and edit_block for focused edits; write large files in chunks with write_file mode=append. Use shell_execute for one-shot commands and start_process/read_process_output/interact_with_process for long-running or interactive ones; stop them with force_terminate. File writes, removals, and process starts are policy-bounded and may require host confirmation. Never request paths or executables outside the device policy.',
       }));
     }
     if (msg.method === 'notifications/initialized') return res.status(204).end();
@@ -179,6 +180,38 @@ app.get('/mcp', async (req, res) => {
   return res.status(405).set('Allow', 'POST, OPTIONS').json({ error: 'method_not_allowed' });
 });
 
+// Device-side status: lets an enrolled agent check that its device id is free
+// (unique per account) and that it shows up online after installation.
+app.get('/agent/status', async (req, res) => {
+  try {
+    const identity = await authenticate(req);
+    requireScopes(identity, ['devices:connect']);
+    const device = validateDeviceIdentity(req.query.device_id, null, req.query.install_id);
+    return res.json(registry.status(identity.sub, device.deviceId, device.installId));
+  } catch (error) {
+    if (error instanceof AuthError) return res.status(401).set('WWW-Authenticate', challenge(PUBLIC_ORIGIN, error.scopes || [])).json({ error: 'unauthorized' });
+    if (/Invalid (device|install) id/.test(error.message)) return res.status(400).json({ error: 'invalid_request', message: error.message });
+    return res.status(500).json({ error: 'server_error' });
+  }
+});
+
+// One-command connect scripts. They contain no secrets: every machine signs
+// in through the authorization server itself.
+const CONNECT_DIR = path.join(__dirname, '..', 'connect');
+function serveScript(file) {
+  return (_req, res) => {
+    fs.readFile(path.join(CONNECT_DIR, file), 'utf8', (error, text) => {
+      if (error) return res.status(404).type('text/plain').send('Not found\n');
+      res.set('Cache-Control', 'no-cache');
+      res.set('X-Content-Type-Options', 'nosniff');
+      return res.type('text/plain; charset=utf-8').send(text);
+    });
+  };
+}
+app.get('/connect.sh', serveScript('connect.sh'));
+app.get('/connect.ps1', serveScript('connect.ps1'));
+app.get('/connect', (_req, res) => res.type('html').send(page('Connect a device', '<p>Run one command on the machine you want to connect. It installs the GodControl agent, signs you in through <code>auth.redcoweb.ir</code> (a code is shown, so headless servers work too) and enables autostart.</p><p><b>Linux / macOS</b></p><p><code>curl -fsSL https://mcp.redcoweb.ir/connect.sh | bash -s -- --device-id my-laptop</code></p><p><b>Windows (PowerShell)</b></p><p><code>&amp; ([scriptblock]::Create((irm https://mcp.redcoweb.ir/connect.ps1))) -DeviceId my-pc</code></p><p>Device ids must be unique on your account (letters, digits, <code>.</code> <code>_</code> <code>-</code>).</p>')));
+
 const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true });
 
@@ -194,11 +227,13 @@ function readInternalAgentUserId() {
   return userId;
 }
 
-function validateDeviceIdentity(deviceId, name) {
+function validateDeviceIdentity(deviceId, name, installId) {
   const id = String(deviceId || '');
   if (!/^[A-Za-z0-9._-]{1,128}$/.test(id)) throw new Error('Invalid device id');
   const displayName = String(name || id).trim().slice(0, 120) || id;
-  return { deviceId: id, name: displayName };
+  const install = installId ? String(installId) : '';
+  if (install && !/^[A-Za-z0-9_-]{8,64}$/.test(install)) throw new Error('Invalid install id');
+  return { deviceId: id, name: displayName, ...(install ? { installId: install } : {}) };
 }
 
 server.on('upgrade', async (req, socket, head) => {
@@ -215,6 +250,7 @@ server.on('upgrade', async (req, socket, head) => {
       const device = validateDeviceIdentity(
         url.searchParams.get('device_id'),
         url.searchParams.get('name'),
+        url.searchParams.get('install_id'),
       );
       claims = { userId: identity.sub, ...device };
     } else {
@@ -239,6 +275,7 @@ internalAgentServer.on('upgrade', (req, socket, head) => {
     const device = validateDeviceIdentity(
       url.searchParams.get('device_id'),
       url.searchParams.get('name'),
+      url.searchParams.get('install_id'),
     );
     const claims = { userId: readInternalAgentUserId(), ...device };
     wss.handleUpgrade(req, socket, head, (ws) => attachAgentSocket(ws, claims));
@@ -249,7 +286,7 @@ internalAgentServer.on('upgrade', (req, socket, head) => {
 
 wss.on('connection', (ws) => {
   const claims = ws.godcontrol;
-  registry.register({ userId: claims.userId, deviceId: claims.deviceId, name: claims.name, socket: ws });
+  if (!registry.register({ userId: claims.userId, deviceId: claims.deviceId, name: claims.name, installId: claims.installId, socket: ws })) return;
   ws.on('message', (data) => registry.handleMessage(ws, data));
   ws.on('close', () => registry.unregister(ws));
   ws.on('error', () => registry.unregister(ws));

@@ -26,6 +26,13 @@ function readDpapiSecret() {
   return (result.stdout || '').trim();
 }
 
+function readTokenFile() {
+  if (process.platform === 'win32' || !fs.existsSync(paths.tokenFile)) return '';
+  return fs.readFileSync(paths.tokenFile, 'utf8').trim();
+}
+
+const manageLocalMcp = process.platform === 'win32' || settings.manageLocalMcp === true;
+
 function childEnvironment() {
   const env = { ...process.env };
   // Explicit operator-provided systemd environments (e.g. trusted SSH tunnel)
@@ -34,12 +41,16 @@ function childEnvironment() {
   env.GODCONTROL_DEVICE_NAME = env.GODCONTROL_DEVICE_NAME || settings.deviceName || settings.deviceId;
   env.GODCONTROL_HUB_WS = env.GODCONTROL_HUB_WS || settings.hubUrl || 'wss://mcp.redcoweb.ir/agent/connect';
   env.GODCONTROL_LOCAL_MCP = env.GODCONTROL_LOCAL_MCP || settings.localMcp || 'http://127.0.0.1:18787/mcp';
-  if (process.platform === 'win32') env.GODCONTROL_LOCAL_PORT = new URL(env.GODCONTROL_LOCAL_MCP).port || '18787';
+  if (manageLocalMcp) env.GODCONTROL_LOCAL_PORT = new URL(env.GODCONTROL_LOCAL_MCP).port || '18787';
+  if (settings.installId) env.GODCONTROL_INSTALL_ID = settings.installId;
   env.GODCONTROL_READ_ROOTS = settings.readRoots.join(',');
   env.GODCONTROL_WRITE_ROOTS = settings.writeRoots.join(',');
   env.GODCONTROL_ALLOWED_PROGRAMS = settings.allowedPrograms.join(',');
+  if (settings.allowShell !== undefined) env.GODCONTROL_ALLOW_SHELL = settings.allowShell ? 'true' : 'false';
+  if (settings.allowKillAny !== undefined) env.GODCONTROL_ALLOW_KILL_ANY = settings.allowKillAny ? 'true' : 'false';
+  if (settings.processTimeoutMs) env.GODCONTROL_PROCESS_TIMEOUT_MS = String(settings.processTimeoutMs);
   if (!env.GODCONTROL_LOCAL_TOKEN && !env.GODCONTROL_TOKEN) {
-    env.GODCONTROL_LOCAL_TOKEN = readDpapiSecret();
+    env.GODCONTROL_LOCAL_TOKEN = process.platform === 'win32' ? readDpapiSecret() : readTokenFile();
   }
   return env;
 }
@@ -56,8 +67,9 @@ function portOpen(host, port) {
   });
 }
 async function ensureLocalMcp(env) {
-  // The Linux god workstation already runs a separately managed local MCP.
-  if (process.platform !== 'win32') return;
+  // The Linux god workstation runs a separately managed local MCP; machines
+  // joined with connect.sh set manageLocalMcp so the launcher supervises it.
+  if (!manageLocalMcp) return;
   if (checkingLocalMcp) return checkingLocalMcp;
   checkingLocalMcp = (async () => {
     const url = new URL(env.GODCONTROL_LOCAL_MCP);
@@ -84,12 +96,17 @@ function status() {
   const consentResult = consent();
   const hasAuth = process.env.GODCONTROL_TRUSTED_TUNNEL === 'true'
     || !!process.env.GODCONTROL_DEVICE_TOKEN || fs.existsSync(authPath);
-  const hasToken = !!(process.env.GODCONTROL_LOCAL_TOKEN || process.env.GODCONTROL_TOKEN || fs.existsSync(paths.dpapiSecret));
+  const hasToken = !!(process.env.GODCONTROL_LOCAL_TOKEN || process.env.GODCONTROL_TOKEN || fs.existsSync(paths.dpapiSecret)
+    || (process.platform !== 'win32' && fs.existsSync(paths.tokenFile)));
   return {
     deviceId: settings.deviceId,
     consent: consentResult.reason,
     enrollment: hasAuth ? 'configured' : 'missing',
     localMcpSecret: hasToken ? 'configured' : 'missing',
+    readRoots: settings.readRoots,
+    writeRoots: settings.writeRoots,
+    allowedPrograms: settings.allowedPrograms,
+    allowShell: settings.allowShell === true || (settings.allowShell === undefined && /^(1|true|yes|on)$/i.test(process.env.GODCONTROL_ALLOW_SHELL || '')),
     ready: consentResult.ok && hasAuth && hasToken,
     consentPath: paths.consent,
   };
@@ -147,7 +164,7 @@ if (process.argv.includes('--check')) {
     };
     const watch = setInterval(() => {
       if (!consent().ok) { stop(); return; }
-      if (child && process.platform === 'win32') {
+      if (child && manageLocalMcp) {
         try { void ensureLocalMcp(childEnvironment()).catch(error => console.error('Local MCP restart failed:', error.message)); }
         catch (error) { console.error(error.message); }
       }

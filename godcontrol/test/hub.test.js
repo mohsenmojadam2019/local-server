@@ -44,7 +44,9 @@ test('hub routes authenticated MCP calls to an enrolled device', async (t) => {
     if (msg.type !== 'call') return;
     ws.send(JSON.stringify({ type: 'ack', callId: msg.callId }));
     // Simulate an ordinary agent refusal without weakening device policy.
-    const error = msg.tool === 'process_start' && msg.args.program === 'ls'
+    const error = msg.tool === 'shell_execute'
+      ? 'Tool is not available on this agent'
+      : msg.tool === 'process_start' && msg.args.program === 'ls'
       ? 'Program is not allowed by device policy'
       : msg.tool === 'fs_read' && msg.args.maxBytes === 128
         ? 'File exceeds maxBytes limit' : null;
@@ -74,7 +76,7 @@ test('hub routes authenticated MCP calls to an enrolled device', async (t) => {
 
   const listRes = await post({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, false);
   const listJson = await listRes.json();
-  assert.equal(listJson.result.tools.length, 15);
+  assert.equal(listJson.result.tools.length, 30);
 
   const devicesRes = await post({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'devices_list', arguments: {} } });
   const devicesJson = await devicesRes.json();
@@ -100,6 +102,24 @@ test('hub routes authenticated MCP calls to an enrolled device', async (t) => {
   const smallReadJson = await smallRead.json();
   assert.equal(smallReadJson.error.code, -32014);
   assert.match(smallReadJson.error.message, /get_file_info/);
+
+  // An already-enrolled older agent answers v0.4 tools with a refusal: the hub
+  // turns it into an actionable update hint instead of an internal error.
+  const oldAgent = await post({ jsonrpc: '2.0', id: 32, method: 'tools/call', params: {
+    name: 'shell_execute', arguments: { deviceId: 'device-1', command: 'echo hi' },
+  } });
+  assert.equal(oldAgent.status, 400);
+  assert.equal((await oldAgent.json()).error.code, -32016);
+
+  const newTool = await post({ jsonrpc: '2.0', id: 33, method: 'tools/call', params: {
+    name: 'read_file', arguments: { deviceId: 'device-1', path: '/allowed/a.txt', offset: 5, length: 10 },
+  } });
+  const newToolJson = await newTool.json();
+  assert.equal(newToolJson.result.structuredContent.echoedTool, 'read_file');
+  assert.deepEqual(newToolJson.result.structuredContent.args, { path: '/allowed/a.txt', offset: 5, length: 10 });
+
+  const health = await (await fetch('http://127.0.0.1:' + port + '/health')).json();
+  assert.equal(health.version, require('../package.json').version);
 
   const unauthRes = await post({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'devices_list', arguments: {} } }, false);
   assert.equal(unauthRes.status, 401);

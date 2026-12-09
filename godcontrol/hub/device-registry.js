@@ -14,17 +14,46 @@ class DeviceRegistry {
 
   key(userId, deviceId) { return userId + ':' + deviceId; }
 
-  register({ userId, deviceId, name, socket }) {
+  /**
+   * A device id is unique per account. A reconnect from the same installation
+   * (or a legacy agent without an install id) supersedes the old socket; a
+   * DIFFERENT installation claiming an id that is online is refused.
+   */
+  conflict(userId, deviceId, installId) {
+    const current = this.devices.get(this.key(userId, deviceId));
+    if (!current || current.socket?.readyState !== 1) return false;
+    return Boolean(installId && current.installId && current.installId !== installId);
+  }
+
+  status(userId, deviceId, installId) {
+    const current = this.devices.get(this.key(userId, deviceId));
+    const online = Boolean(current && current.socket?.readyState === 1);
+    return {
+      deviceId,
+      online,
+      sameInstall: online && installId ? current.installId === installId : null,
+      available: !this.conflict(userId, deviceId, installId),
+      connectedAt: online ? current.connectedAt : null,
+    };
+  }
+
+  register({ userId, deviceId, name, socket, installId }) {
     const key = this.key(userId, deviceId);
+    if (this.conflict(userId, deviceId, installId)) {
+      this.audit({ event: 'device_id_conflict', userId, deviceId });
+      try { socket.close(4009, 'device_id_in_use'); } catch {}
+      return false;
+    }
     const current = this.devices.get(key);
     if (current?.socket && current.socket !== socket) {
       try { current.socket.close(4001, 'superseded'); } catch {}
     }
-    this.devices.set(key, { userId, deviceId, name: name || deviceId, socket, connectedAt: new Date().toISOString() });
+    this.devices.set(key, { userId, deviceId, name: name || deviceId, socket, installId: installId || null, connectedAt: new Date().toISOString() });
     this.audit({ event: 'device_connected', userId, deviceId });
     for (const item of this.pending.values()) {
       if (item.userId === userId && item.deviceId === deviceId) this.sendPending(item);
     }
+    return true;
   }
 
   unregister(socket) {

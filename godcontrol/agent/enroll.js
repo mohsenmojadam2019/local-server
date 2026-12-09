@@ -29,6 +29,82 @@ function openBrowser(url) {
   }
 }
 
+function hasFlag(name) { return process.argv.includes(name); }
+
+function canOpenBrowser() {
+  if (hasFlag('--no-browser') || process.env.GODCONTROL_NO_BROWSER === '1') return false;
+  if (process.platform === 'linux') return Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+  return true;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * RFC 8628 device authorization: print a URL + code, the owner signs in with
+ * username/password on ANY browser (phone, laptop). Works on headless servers.
+ */
+async function deviceFlowEnroll(metadata) {
+  const registration = await fetch(metadata.registration_endpoint, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      client_name: 'GodControl Device Agent (' + os.hostname() + ')',
+      redirect_uris: [],
+      response_types: [],
+      token_endpoint_auth_method: 'none',
+      grant_types: ['urn:ietf:params:oauth:grant-type:device_code', 'refresh_token'],
+    }),
+  });
+  if (!registration.ok) throw new Error('OAuth client registration failed with HTTP ' + registration.status);
+  const client = await registration.json();
+  if (!client.client_id) throw new Error('OAuth client registration response is missing client_id');
+
+  const authResponse = await fetch(metadata.device_authorization_endpoint, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: client.client_id, scope: 'openid profile devices:connect offline_access', resource: RESOURCE }),
+  });
+  if (!authResponse.ok) throw new Error('Device authorization request failed with HTTP ' + authResponse.status);
+  const device = await authResponse.json();
+  if (!device.device_code || !device.user_code) throw new Error('Device authorization response is incomplete');
+
+  const line = '='.repeat(64);
+  console.log('\n' + line);
+  console.log(' GodControl device sign-in / ورود دستگاه');
+  console.log(' 1. Open / باز کنید:   ' + device.verification_uri);
+  console.log(' 2. Enter code / کد:   ' + device.user_code);
+  console.log(' 3. Sign in with your GodControl username and password.');
+  if (device.verification_uri_complete) console.log(' Direct link: ' + device.verification_uri_complete);
+  console.log(line + '\n');
+  if (canOpenBrowser() && device.verification_uri_complete) openBrowser(device.verification_uri_complete);
+
+  let interval = Math.max(1, Number(device.interval || 5)) * 1000;
+  const deadline = Date.now() + Math.min(Number(device.expires_in || 600), 1800) * 1000;
+  while (Date.now() < deadline) {
+    await sleep(interval);
+    const response = await fetch(metadata.token_endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+        device_code: device.device_code,
+        client_id: client.client_id,
+        resource: RESOURCE,
+      }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (response.ok && body.access_token) {
+      return { client, token: body };
+    }
+    if (body.error === 'authorization_pending') continue;
+    if (body.error === 'slow_down') { interval += 5000; continue; }
+    if (body.error === 'access_denied') throw new Error('Device sign-in was cancelled in the browser');
+    if (body.error === 'expired_token') break;
+    throw new Error('Device token request failed: ' + (body.error || ('HTTP ' + response.status)));
+  }
+  throw new Error('Device sign-in code expired; run the command again');
+}
+
 async function discover() {
   const response = await fetch(ISSUER + '/.well-known/openid-configuration');
   if (!response.ok) throw new Error('OAuth discovery failed with HTTP ' + response.status);
@@ -58,6 +134,20 @@ async function main() {
     }
   }
   const metadata = await discover();
+  if (metadata.device_authorization_endpoint && !hasFlag('--loopback')) {
+    const { client, token } = await deviceFlowEnroll(metadata);
+    writeConfig({
+      issuer: ISSUER,
+      resource: RESOURCE,
+      token_endpoint: metadata.token_endpoint,
+      client_id: client.client_id,
+      access_token: token.access_token,
+      refresh_token: token.refresh_token,
+      expires_at: Math.floor(Date.now() / 1000) + Number(token.expires_in || 3600),
+    });
+    console.log('GodControl device enrollment complete.');
+    return;
+  }
   let resolveCode;
   let rejectCode;
   const codePromise = new Promise((resolve, reject) => { resolveCode = resolve; rejectCode = reject; });
