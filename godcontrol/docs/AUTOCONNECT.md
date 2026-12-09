@@ -105,3 +105,35 @@ The **first enrollment cannot occur on an offline workstation from ChatGPT**: th
 * Process sessions always live in the agent, on both Windows and Linux. Children get a minimal environment without `GODCONTROL_*` secrets, output is capped (`GODCONTROL_MAX_OUTPUT_BYTES`), each call waits at most 20 s (the hub's device-call timeout is 30 s), and every process has a timeout.
 * Shell execution requires `GODCONTROL_ALLOW_SHELL=true` (`allowShell` in agent-settings.json, `-AllowShell` on Windows). Shell interpreters can never be allowlisted as programs.
 * Older agents answer the new tools with an "update GodControl on the device" error; existing enrollments keep working unchanged.
+
+## One-command connect (v0.5, any OS)
+
+Any machine can join as a device with one command. The scripts contain no
+secrets; the machine signs in through `auth.redcoweb.ir` with the OAuth 2.0
+device authorization grant (RFC 8628): a URL and a code are printed, the owner
+signs in with username/password in any browser (phone works), and the device
+receives its own refresh-token credential.
+
+| OS | Command |
+| --- | --- |
+| Linux / macOS | `curl -fsSL https://mcp.redcoweb.ir/connect.sh \| bash -s -- --device-id my-laptop` |
+| Windows (PowerShell) | `& ([scriptblock]::Create((irm https://mcp.redcoweb.ir/connect.ps1))) -DeviceId my-pc` |
+| Windows (defaults) | `irm https://mcp.redcoweb.ir/connect.ps1 \| iex` |
+
+The script checks Node.js 22+ and git, clones/updates `local-server` into
+`~/.godcontrol/local-server` (Windows: `%LOCALAPPDATA%\GodControl\local-server`),
+runs `npm ci --omit=dev`, enrolls (`agent/enroll.js`, device flow; `--loopback`
+keeps the old browser-redirect flow), checks the device id is free on the
+account (`agent/device-status.js --check-available`), writes settings + a random
+local MCP token (`autoconnect/setup.js`; Windows `install-windows.ps1`, DPAPI),
+installs autostart (systemd `--user` unit with crontab fallback / launchd
+LaunchAgent / per-user scheduled task) and waits until the hub reports the
+device online.
+
+Default roots: Linux/macOS `$HOME`; Windows `C:\xampp\htdocs` plus
+`%USERPROFILE%\projects` / `source\repos` when present, otherwise `%USERPROFILE%`.
+Shell execution is off unless `--allow-shell` / `-AllowShell` is given.
+
+Device ids are unique per account: each installation has a random `installId`;
+the hub refuses (close code 4009) a different installation that claims an id
+that is online, while the same installation reconnecting supersedes its old socket.

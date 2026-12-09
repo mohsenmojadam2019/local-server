@@ -18,6 +18,8 @@ function configPaths(options = {}) {
     settings: path.join(directory, 'agent-settings.json'),
     consent: path.join(directory, 'auto-connect.json'),
     dpapiSecret: path.join(directory, 'local-mcp-token.dpapi'),
+    // Linux/macOS: random local MCP token in a 0600 file inside a 0700 directory.
+    tokenFile: path.join(directory, 'local-mcp-token'),
   };
 }
 
@@ -59,6 +61,8 @@ function validateSettings(value) {
     throw new Error('Invalid allowedPrograms');
   }
   if (value.allowShell !== undefined && typeof value.allowShell !== 'boolean') throw new Error('allowShell must be boolean');
+  if (value.manageLocalMcp !== undefined && typeof value.manageLocalMcp !== 'boolean') throw new Error('manageLocalMcp must be boolean');
+  if (value.installId !== undefined && !/^[A-Za-z0-9_-]{8,64}$/.test(value.installId)) throw new Error('Invalid installId');
   if (value.allowKillAny !== undefined && typeof value.allowKillAny !== 'boolean') throw new Error('allowKillAny must be boolean');
   const local = new URL(value.localMcp || 'http://127.0.0.1:8787/mcp');
   if (local.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(local.hostname)) {

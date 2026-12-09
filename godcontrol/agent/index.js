@@ -16,6 +16,7 @@ const LOCAL_TOKEN = process.env.GODCONTROL_LOCAL_TOKEN || process.env.GODCONTROL
 const DEVICE_ID = process.env.GODCONTROL_DEVICE_ID || os.hostname().replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 128);
 const DEVICE_NAME = (process.env.GODCONTROL_DEVICE_NAME || os.hostname()).slice(0, 120);
 const TRUSTED_TUNNEL = process.env.GODCONTROL_TRUSTED_TUNNEL === 'true';
+const INSTALL_ID = /^[A-Za-z0-9_-]{8,64}$/.test(process.env.GODCONTROL_INSTALL_ID || '') ? process.env.GODCONTROL_INSTALL_ID : '';
 
 const policy = new Policy();
 const local = new LocalMcpClient({ url: LOCAL_URL, token: LOCAL_TOKEN });
@@ -170,6 +171,7 @@ async function connect() {
   if (auth.oauth || auth.trustedTunnel) {
     hubUrl.searchParams.set('device_id', DEVICE_ID);
     hubUrl.searchParams.set('name', DEVICE_NAME);
+    if (INSTALL_ID) hubUrl.searchParams.set('install_id', INSTALL_ID);
   }
   const headers = auth.value ? { Authorization: auth.value } : {};
   const ws = new WebSocket(hubUrl.toString(), { headers });
@@ -202,7 +204,14 @@ async function connect() {
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(reply));
   });
 
-  ws.on('close', scheduleReconnect);
+  ws.on('close', (code) => {
+    if (code === 4009) {
+      // Another machine is online with this device id on the same account.
+      console.error('GodControl device id "' + DEVICE_ID + '" is already in use by another machine; choose a unique --device-id. Retrying later.');
+      backoff = 30000;
+    }
+    scheduleReconnect();
+  });
   ws.on('error', () => { try { ws.close(); } catch {} });
 }
 

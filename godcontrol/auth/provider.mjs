@@ -12,7 +12,7 @@ export const RESOURCE_SCOPES = [
   'system:read',
 ];
 
-export function buildProvider({ issuer, resource, redis, accounts, jwks, cookieKeys }) {
+export function buildProvider({ issuer, resource, redis, accounts, jwks, cookieKeys, pages = {} }) {
   if (!issuer?.startsWith('https://') && process.env.NODE_ENV === 'production') {
     throw new Error('OIDC issuer must use HTTPS in production');
   }
@@ -51,8 +51,19 @@ export function buildProvider({ issuer, resource, redis, accounts, jwks, cookieK
     pkce: { required: () => true },
     issueRefreshToken: () => true,
     rotateRefreshToken: true,
+    ...(pages.renderError ? { renderError: pages.renderError } : {}),
     features: {
       devInteractions: { enabled: false },
+      // RFC 8628 device authorization: headless machines enroll by showing a
+      // code + URL; the owner signs in with username/password in any browser.
+      deviceFlow: {
+        enabled: true,
+        charset: 'base-20',
+        mask: '****-****',
+        ...(pages.userCodeInputSource ? { userCodeInputSource: pages.userCodeInputSource } : {}),
+        ...(pages.userCodeConfirmSource ? { userCodeConfirmSource: pages.userCodeConfirmSource } : {}),
+        ...(pages.successSource ? { successSource: pages.successSource } : {}),
+      },
       registration: {
         enabled: true,
         initialAccessToken: false,
@@ -109,6 +120,7 @@ export function buildProvider({ issuer, resource, redis, accounts, jwks, cookieK
     ttl: {
       AccessToken: 3600,
       AuthorizationCode: 600,
+      DeviceCode: 600,
       Interaction: 600,
       Session: 14 * 24 * 60 * 60,
       RefreshToken: 30 * 24 * 60 * 60,

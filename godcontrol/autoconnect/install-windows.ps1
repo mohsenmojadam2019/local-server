@@ -86,8 +86,22 @@ foreach ($p in $ExtraPrograms) {
     if (-not $programs.Contains($p)) { $programs.Add($p) }
 }
 
+# A random per-installation id lets the hub keep device ids unique per account:
+# a different machine cannot take over an id that is online.
+$installId = $null
+if (Test-Path -LiteralPath $settingsPath) {
+    try { $installId = (Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json).installId } catch { $installId = $null }
+}
+if (-not ($installId -match '^[A-Za-z0-9_-]{8,64}$')) {
+    $idBytes = New-Object byte[] 16
+    $idRng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $idRng.GetBytes($idBytes) } finally { $idRng.Dispose() }
+    $installId = [Convert]::ToBase64String($idBytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+}
+
 $settings = [ordered]@{
     deviceId = $DeviceId
+    installId = $installId
     deviceName = $DeviceName
     hubUrl = 'wss://mcp.redcoweb.ir/agent/connect'
     localMcp = 'http://127.0.0.1:18787/mcp'
